@@ -63,13 +63,15 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
         run: |
           set -euo pipefail
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
           test -n "$APKSIGNER"
           test -n "$KEYSTORE_B64" || { echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing!"; exit 1; }
+          test -n "$KS_PASS" || { echo "ERROR: ANDROID_KEYSTORE_PASS secret is missing!"; exit 1; }
+          test -n "$KS_ALIAS" || { echo "ERROR: ANDROID_KEYSTORE_ALIAS secret is missing!"; exit 1; }
 
           KEYSTORE_PATH="$RUNNER_TEMP/citadel-sweeper-release.p12"
           echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
