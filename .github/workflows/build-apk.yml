@@ -1,0 +1,134 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci --prefer-offline
+
+      - name: Run Unit Tests
+        run: npx vitest run
+
+      - name: Build Web Application
+        run: npm run build
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x android/gradlew
+
+      - name: Build Android Debug APK
+        run: |
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK File
+        run: |
+          mkdir -p build-output
+          APP_VER="${GITHUB_REF_NAME:-main}"
+          SAFE_VER="${APP_VER//\//-}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "build-output/citadel-sweeper-${SAFE_VER}.apk"
+          echo "APK_PATH=build-output/citadel-sweeper-${SAFE_VER}.apk" >> "$GITHUB_ENV"
+          ls -la build-output/
+
+      - name: Sign & Verify APK with Persistent Keystore (v1 + v2)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          test -n "$APKSIGNER"
+          test -n "$KEYSTORE_B64" || { echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing!"; exit 1; }
+
+          KEYSTORE_PATH="$RUNNER_TEMP/citadel-sweeper-release.p12"
+          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+
+          # Strip temporary Gradle debug signature before aligning & re-signing with persistent keystore
+          zip -q -d "$APK_PATH" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+
+          # Align before signing for optimal Android installation & runtime performance
+          ALIGNED_APK="$RUNNER_TEMP/aligned.apk"
+          "$ZIPALIGN" -f -p 4 "$APK_PATH" "$ALIGNED_APK"
+          mv "$ALIGNED_APK" "$APK_PATH"
+
+          # Re-sign cleanly with persistent PKCS12 keystore (v1 JAR + v2 APK Scheme)
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type PKCS12 \
+            --ks-pass "env:KS_PASS" \
+            --key-pass "env:KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --min-sdk-version 23 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            "$APK_PATH"
+
+          echo "=== Verifying APK Signature (v1 & v2) ==="
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          echo "$VERIFY_OUT"
+          echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
+          echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: citadel-sweeper-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 30
+
+      - name: Create GitHub Release and Upload APK
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "성채 지뢰찾기 (Citadel Sweeper) ${{ github.ref_name }}"
+          body: |
+            ## 성채 지뢰찾기 (Citadel Sweeper) ${{ github.ref_name }}
+            중세 판타지 테마의 **100% 오프라인 무권한 Android APK** 지뢰찾기 게임입니다.
+
+            ### 주요 기능
+            - **4개 성채 난이도**: 마을 초소(8×10), 기사단 성채(9×13), 용의 지하성(10×15), 마왕의 심연(10×16)
+            - **첫 터치 안전 보장** (주변 3×3 안전 구역 자동 개방)
+            - **성기사 모드** (수호의 방패 1회 보호) / **클래식 모드**
+            - **길게 누르기 깃발 설치** + **코드(주변 일괄 개방)** + **햅틱 진동** + **Web Audio 오프라인 효과음**
+            - **보안 하드닝**: `INTERNET` 권한 완전 제거, `allowBackup="false"`, CSP `connect-src 'none'`
+            - **서명 호환성**: `minSdkVersion 23`, 영구 고정 키스토어 `apksigner` v1 + v2 서명 검증 완료
+          draft: false
+          prerelease: false
+          files: |
+            ${{ env.APK_PATH }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
