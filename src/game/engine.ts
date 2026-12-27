@@ -49,6 +49,23 @@ export function getDifficulty(id: DifficultyId): DifficultyConfig {
   return DIFFICULTIES.find((d) => d.id === id) ?? DIFFICULTIES[0];
 }
 
+export const LONG_PRESS_MS = 280;
+
+/**
+ * Determines whether pointer drift during a hold should cancel long-press flagging.
+ * Uses radial distance scaled to cell size so natural thumb flattening on small tiles
+ * does not accidentally cancel a flag gesture.
+ */
+export function shouldCancelLongPress(
+  dx: number,
+  dy: number,
+  cellPx: number,
+): boolean {
+  const dist = Math.hypot(dx, dy);
+  const maxRadius = Math.max(24, cellPx * 0.72);
+  return dist > maxRadius;
+}
+
 export function getNeighbors(
   rows: number,
   cols: number,

@@ -25,7 +25,9 @@ import {
   createGameState,
   DIFFICULTIES,
   getDifficulty,
+  LONG_PRESS_MS,
   revealCell,
+  shouldCancelLongPress,
   toggleFlag,
 } from './game/engine';
 import { sound, triggerHaptic } from './game/sound';
@@ -49,9 +51,6 @@ import type {
 
 type ActiveModal = 'settings' | 'stats' | 'help' | 'result' | 'exit' | null;
 
-const LONG_PRESS_MS = 290;
-const MOVE_CANCEL_PX = 12;
-
 function formatTimer(seconds: number): string {
   const clamped = Math.min(Math.max(0, seconds), 999);
   return clamped.toString().padStart(3, '0');
@@ -74,6 +73,7 @@ export function App() {
   const [toast, setToast] = useState<{ msg: string; kind: 'normal' | 'shield' } | null>(null);
   const [isShaking, setIsShaking] = useState(false);
   const [shieldFlash, setShieldFlash] = useState(false);
+  const [holdingKey, setHoldingKey] = useState<string | null>(null);
 
   // Dynamic responsive tile sizing so entire grid always fits cleanly inside phone viewport
   const boardViewportRef = useRef<HTMLDivElement | null>(null);
@@ -82,10 +82,18 @@ export function App() {
     gapPx: 2,
   });
 
-  // Gesture refs for crisp long-press flagging without double-firing click
+  // Gesture refs for crisp long-press flagging without double-firing click or contextmenu
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
-  const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>('touch');
+  const pressOriginRef = useRef<{
+    x: number;
+    y: number;
+    row: number;
+    col: number;
+    startedAt: number;
+    pointerType: string;
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const outcomeRecordedRef = useRef(false);
   const statsRef = useRef(stats);
@@ -331,14 +339,29 @@ export function App() {
       longPressTimerRef.current = null;
     }
     pressOriginRef.current = null;
+    setHoldingKey(null);
   }, []);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, cell: Cell) => {
-      if (e.button === 2) return; // handled by contextmenu
+      lastPointerTypeRef.current = e.pointerType;
+      if (e.button === 2) return; // mouse right-click handled by contextmenu
       if (cell.state === 'revealed' || game.phase === 'won' || game.phase === 'lost') return;
       longPressTriggeredRef.current = false;
-      pressOriginRef.current = { x: e.clientX, y: e.clientY };
+      pressOriginRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        row: cell.row,
+        col: cell.col,
+        startedAt: Date.now(),
+        pointerType: e.pointerType,
+      };
+      setHoldingKey(`${cell.row}-${cell.col}`);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore browsers that do not support pointer capture
+      }
 
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTriggeredRef.current = true;
@@ -351,14 +374,39 @@ export function App() {
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
-      if (!pressOriginRef.current) return;
-      const dx = Math.abs(e.clientX - pressOriginRef.current.x);
-      const dy = Math.abs(e.clientY - pressOriginRef.current.y);
-      if (dx > MOVE_CANCEL_PX || dy > MOVE_CANCEL_PX) {
+      const origin = pressOriginRef.current;
+      if (!origin) return;
+      const dx = e.clientX - origin.x;
+      const dy = e.clientY - origin.y;
+      if (shouldCancelLongPress(dx, dy, boardSize.cellPx)) {
         clearLongPress();
       }
     },
-    [clearLongPress],
+    [boardSize.cellPx, clearLongPress],
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      const origin = pressOriginRef.current;
+      // Fallback: if a GC pause/throttled frame delayed setTimeout, still honor a >= LONG_PRESS_MS hold.
+      if (
+        origin &&
+        !longPressTriggeredRef.current &&
+        Date.now() - origin.startedAt >= LONG_PRESS_MS
+      ) {
+        longPressTriggeredRef.current = true;
+        handleFlagAction(origin.row, origin.col);
+      }
+      clearLongPress();
+    },
+    [clearLongPress, handleFlagAction],
   );
 
   const currentBest = useMemo(() => {
@@ -523,6 +571,9 @@ export function App() {
               } else {
                 cls += 'tile-hidden';
               }
+              if (holdingKey === key && cell.state !== 'revealed') {
+                cls += ' tile-holding';
+              }
 
               return (
                 <button
@@ -542,12 +593,14 @@ export function App() {
                   }}
                   onPointerDown={(e) => handlePointerDown(e, cell)}
                   onPointerMove={handlePointerMove}
-                  onPointerUp={clearLongPress}
+                  onPointerUp={handlePointerUp}
                   onPointerCancel={clearLongPress}
-                  onPointerLeave={clearLongPress}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    if (cell.state !== 'revealed') {
+                    // Only allow contextmenu to toggle flags for mouse right-click.
+                    // Touch/pen long-press is handled exclusively by our pointer timer & pointerup fallback.
+                    const isMouseRightClick = lastPointerTypeRef.current === 'mouse';
+                    if (isMouseRightClick && !longPressTriggeredRef.current && cell.state !== 'revealed') {
                       handleFlagAction(cell.row, cell.col);
                     }
                   }}

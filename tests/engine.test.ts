@@ -5,6 +5,7 @@ import {
   getDifficulty,
   getNeighbors,
   revealCell,
+  shouldCancelLongPress,
   toggleFlag,
 } from '../src/game/engine';
 import { DEFAULT_STATS, recordOutcome, statsKey } from '../src/game/storage';
@@ -173,5 +174,15 @@ describe('Citadel Sweeper engine', () => {
     expect(r3.nextStats.byKey[statsKey('outpost', 'classic')].played).toBe(3);
     expect(r3.nextStats.byKey[statsKey('outpost', 'classic')].won).toBe(2);
     expect(r3.nextStats.byKey[statsKey('outpost', 'classic')].bestTime).toBe(30);
+  });
+
+  it('tolerates natural thumb wobble during long-press on mobile tiles', () => {
+    // 33px compact tile: 16px diagonal thumb roll must NOT cancel long-press
+    expect(shouldCancelLongPress(12, 11, 33)).toBe(false);
+    // 41px large tile: 24px wobble must NOT cancel long-press
+    expect(shouldCancelLongPress(18, 16, 41)).toBe(false);
+    // Clear slide away (35px) SHOULD cancel long-press
+    expect(shouldCancelLongPress(28, 22, 33)).toBe(true);
+    expect(shouldCancelLongPress(34, 0, 41)).toBe(true);
   });
 });
